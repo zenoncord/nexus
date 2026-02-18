@@ -1,0 +1,545 @@
+Yo! please fix this script and see how u can attach the image of script in the embed message import discord
+
+from discord import app_commands
+
+import aiohttp
+
+from datetime import datetime
+
+import asyncio
+
+import os
+
+from collections import defaultdict
+
+import re
+
+import io
+
+# ────────────────────────────────────────────────
+
+# CONFIG + CUSTOM EMOJIS
+
+# ────────────────────────────────────────────────
+
+TOKEN = os.getenv("DISCORD_TOKEN") or "hidden xyz"
+
+COLOR_MAIN = 0xff0000
+
+COLOR_ERROR = 0xff5555
+
+FALLBACK_THUMB = "https://scriptblox.com/img/games/{}.png"
+
+# Your custom emoji IDs + names (CHANGE THE NAMES TO MATCH YOUR SERVER!)
+
+SEARCH_EMOJI      = "<:search:1470492475155021856>"
+
+FAV_EMOJI_NAME    = "favourite"           # ← real name
+
+FAV_EMOJI_ID      = 1470492485590585377
+
+VIEWS_EMOJI       = "<:views:1470492494230720606>"
+
+LINK_EMOJI_NAME   = "link"                # ← real name
+
+LINK_EMOJI_ID     = 1470492504217485397
+
+SUCCESS_EMOJI     = "<:success:1470492505970577602>"
+
+LOADING_EMOJI     = "<:loading:1470413862649073810>"
+
+STATUS_EMOJI_ID   = 1470413882320359454
+
+UPLOAD_EMOJI_NAME = "upload"              # ← real name
+
+UPLOAD_EMOJI_ID   = 1470492483531178046
+
+PIN_EMOJI_NAME    = "pin"                 # ← CHANGE to real name of your pin emoji
+
+PIN_EMOJI_ID      = 1470492877762068590
+
+intents = discord.Intents.default()
+
+intents.message_content = True
+
+intents.members = True
+
+bot = discord.Client(intents=intents)
+
+tree = app_commands.CommandTree(bot)
+
+session: aiohttp.ClientSession = None
+
+favourites = defaultdict(dict)
+
+@bot.event
+
+async def on_ready():
+
+    global session
+
+    session = aiohttp.ClientSession()
+    bot.loop.create_task(stats_loop())
+    try:
+        await tree.sync()
+        print(f"✅ xyz.to online as {bot.user} — ready!")
+    except Exception as e:
+        print(f"Sync error: {e}")
+
+async def update_stats(session, type):
+    try:
+        async with session.post("http://0.0.0.0:5000/api/stats/increment", json={"type": type}) as resp:
+            pass
+    except:
+        pass
+
+async def update_active_users(session, count):
+    try:
+        async with session.post("http://0.0.0.0:5000/api/stats/active-users", json={"count": count}) as resp:
+            pass
+    except:
+        pass
+
+async def stats_loop():
+    while True:
+        if session:
+            count = 0
+            for guild in bot.guilds:
+                count += sum(1 for m in guild.members if m.status != discord.Status.offline)
+            await update_active_users(session, count)
+        await asyncio.sleep(60)
+
+async def fetch_json(url, params=None):
+
+    try:
+
+        async with session.get(url, params=params, timeout=aiohttp.ClientTimeout(total=12)) as resp:
+
+            if resp.status != 200:
+
+                return None
+
+            return await resp.json()
+
+    except:
+
+        return None
+
+async def fetch_raw_script(slug: str) -> str | None:
+
+    url = f"https://scriptblox.com/api/script/raw/{slug}"
+
+    try:
+
+        async with session.get(url, timeout=10) as resp:
+
+            if resp.status == 200:
+
+                return await resp.text()
+
+            return None
+
+    except:
+
+        return None
+
+def is_good_thumb(url):
+
+    if not url: return False
+
+    return bool(re.match(r'^https?://.+\.(png|jpg|jpeg|webp|gif)$', url, re.I))
+
+# ────────────────────────────────────────────────
+
+# SCRIPT BROWSER VIEW
+
+# ────────────────────────────────────────────────
+
+class ScriptPager(discord.ui.View):
+
+    def __init__(self, query: str, scripts: list, total: int):
+
+        super().__init__(timeout=600)
+
+        self.query = query
+
+        self.scripts = scripts
+
+        self.total = total
+
+        self.page = 1
+
+        self.msg = None
+
+    def current(self):
+
+        idx = self.page - 1
+
+        return self.scripts[idx] if 0 <= idx < len(self.scripts) else None
+
+    async def redraw(self, inter: discord.Interaction, first=False):
+
+        s = self.current()
+
+        if not s: return
+
+        title = s.get("title", "Untitled")
+
+        slug  = s.get("slug", "unknown")
+
+        views = s.get("views", 0)
+
+        badges = []
+
+        if s.get("verified"): badges.append("✅ Verified")
+
+        if s.get("key"):      badges.append("🔑 Key")
+
+        if s.get("isPatched"): badges.append("⚠️ Patched")
+
+        if s.get("isUniversal"): badges.append("🌐 Universal")
+
+        badges_str = " ".join(badges)
+
+        status_content = f"<:status:{STATUS_EMOJI_ID}> {badges_str}" if badges_str else f"<:status:{STATUS_EMOJI_ID}>"
+
+        game_name = s.get("game", {}).get("name", "Unknown Game")
+
+        desc = s.get("description") or "No description"
+
+        embed = discord.Embed(
+
+            title=f"{SEARCH_EMOJI} {title}",
+
+            url=f"https://scriptblox.com/script/{slug}",
+
+            description=f"**Game:** {game_name}\n\n{desc[:280]}{'...' if len(desc)>280 else ''}",
+
+            color=COLOR_MAIN,
+
+            timestamp=datetime.utcnow()
+
+        )
+
+        embed.add_field(name=f"{VIEWS_EMOJI} Views", value=f"{views:,}", inline=True)
+
+        embed.add_field(name="Status", value=status_content, inline=True)
+
+        embed.add_field(name="Slug", value=f"`{slug}`", inline=True)
+
+        thumb = None
+
+        if img := s.get("image"):
+
+            if is_good_thumb(img): thumb = img
+
+        elif img_url := s.get("game", {}).get("imageUrl"):
+
+            if is_good_thumb(img_url): thumb = img_url
+
+        elif gid := s.get("game", {}).get("_id"):
+
+            fb = FALLBACK_THUMB.format(gid)
+
+            if is_good_thumb(fb): thumb = fb
+
+        if thumb:
+
+            embed.set_thumbnail(url=thumb)
+
+        embed.set_footer(text=f"Result {self.page}/{len(self.scripts)} • Use buttons")
+
+        self.prev_button.disabled = self.page <= 1
+
+        self.next_button.disabled = self.page >= len(self.scripts)
+
+        if first:
+
+            self.msg = await inter.followup.send(embed=embed, view=self)
+
+        else:
+
+            await inter.edit_original_response(embed=embed, view=self)
+
+    @discord.ui.button(label="Prev", style=discord.ButtonStyle.gray)
+
+    async def prev_button(self, inter: discord.Interaction, _):
+
+        if self.page > 1:
+
+            self.page -= 1
+
+            await inter.response.defer()
+
+            await self.redraw(inter)
+
+    @discord.ui.button(label="Next", style=discord.ButtonStyle.gray)
+
+    async def next_button(self, inter: discord.Interaction, _):
+
+        if self.page < len(self.scripts):
+
+            self.page += 1
+
+            await inter.response.defer()
+
+            await self.redraw(inter)
+
+    @discord.ui.button(label="Favourite", emoji=discord.PartialEmoji(name=FAV_EMOJI_NAME, id=FAV_EMOJI_ID))
+
+    async def favourite_button(self, inter: discord.Interaction, _):
+
+        s = self.current()
+
+        if not s: return
+
+        uid = inter.user.id
+
+        slug = s.get("slug")
+
+        title = s.get("title", "Untitled")
+
+        if slug in favourites[uid]:
+
+            del favourites[uid][slug]
+
+            await inter.response.send_message(f"{SUCCESS_EMOJI} Removed!", ephemeral=True)
+
+        else:
+
+            favourites[uid][slug] = title
+
+            await inter.response.send_message(f"{SUCCESS_EMOJI} Added!", ephemeral=True)
+
+    @discord.ui.button(label="Get Link", emoji=discord.PartialEmoji(name=LINK_EMOJI_NAME, id=LINK_EMOJI_ID))
+
+    async def get_link_button(self, inter: discord.Interaction, _):
+
+        s = self.current()
+
+        if not s: return
+
+        slug = s.get("slug")
+
+        await inter.response.send_message(f"https://scriptblox.com/script/{slug}", ephemeral=True)
+
+    @discord.ui.button(label="Download", emoji=discord.PartialEmoji(name=LINK_EMOJI_NAME, id=LINK_EMOJI_ID))
+
+    async def download_button(self, inter: discord.Interaction, _):
+
+        s = self.current()
+
+        if not s: return await inter.response.send_message("No script.", ephemeral=True)
+
+        code = await fetch_raw_script(s.get("slug"))
+
+        if not code:
+
+            return await inter.response.send_message(f"{LOADING_EMOJI} Failed.", ephemeral=True)
+
+        preview = code[:1900] + "\n\n# ... truncated" if len(code) > 1900 else code
+
+        note = "\nFull version on website or use Upload." if len(code) > 1900 else ""
+
+        await inter.response.send_message(
+
+            f"{SUCCESS_EMOJI} {s.get('title', 'Script')}:\n```lua\n{preview}\n```{note}",
+
+            ephemeral=True
+
+        )
+
+    @discord.ui.button(label="Copy", emoji="📋")
+
+    async def copy_button(self, inter: discord.Interaction, _):
+
+        s = self.current()
+
+        if not s: return await inter.response.send_message("No script.", ephemeral=True)
+
+        code = await fetch_raw_script(s.get("slug"))
+
+        if not code:
+
+            return await inter.response.send_message(f"{LOADING_EMOJI} Failed.", ephemeral=True)
+
+        preview = code[:1990] + "\n\n# ... truncated" if len(code) > 1990 else code
+
+        await inter.response.send_message(
+
+            f"{SUCCESS_EMOJI} Copy me:\n```lua\n{preview}\n```\nClick → ⋯ → Copy",
+
+            ephemeral=True
+
+        )
+
+    @discord.ui.button(label="Upload .lua", emoji=discord.PartialEmoji(name=UPLOAD_EMOJI_NAME, id=UPLOAD_EMOJI_ID))
+
+    async def upload_button(self, inter: discord.Interaction, _):
+
+        s = self.current()
+
+        if not s: return await inter.response.send_message("No script.", ephemeral=True)
+
+        slug = s.get("slug")
+
+        title = s.get("title", "script").replace(" ", "_").replace("/", "-")[:50]
+
+        code = await fetch_raw_script(slug)
+
+        if not code:
+
+            return await inter.response.send_message(f"{LOADING_EMOJI} Failed.", ephemeral=True)
+
+        file = discord.File(fp=io.StringIO(code), filename=f"{title}.lua")
+
+        await inter.response.send_message(
+
+            f"{SUCCESS_EMOJI} {title}.lua attached ↓",
+
+            file=file,
+
+            ephemeral=True
+
+        )
+
+    async def on_timeout(self):
+
+        if self.msg:
+
+            try: await self.msg.edit(view=None)
+
+            except: pass
+
+# ────────────────────────────────────────────────
+
+# /script (search)
+
+# ────────────────────────────────────────────────
+
+@tree.command(name="script", description="Search scripts on ScriptBlox")
+
+@app_commands.describe(query="search term")
+
+async def cmd_script(interaction: discord.Interaction, query: str):
+    await update_stats(session, "command")
+    try:
+
+        await interaction.response.defer(thinking=True)
+
+    except discord.errors.NotFound:
+
+        return
+
+    except Exception as e:
+
+        print(f"defer error: {e}")
+
+        return
+
+    params = {"q": query.strip(), "max": 25, "page": 1, "mode": "free", "sortBy": "createdAt", "order": "desc"}
+
+    data = await fetch_json("https://scriptblox.com/api/script/search", params)
+
+    if not data or "result" not in data or not (scripts := data["result"].get("scripts", [])):
+
+        try:
+
+            await interaction.followup.send(f"{LOADING_EMOJI} No results.", ephemeral=False)
+
+        except:
+
+            pass
+
+        return
+
+    view = ScriptPager(query, scripts, data["result"].get("totalScripts", len(scripts)))
+
+    try:
+
+        await view.redraw(interaction, first=True)
+
+    except Exception as e:
+
+        print(f"embed failed: {e}")
+
+# ────────────────────────────────────────────────
+
+# /favourites
+
+# ────────────────────────────────────────────────
+
+@tree.command(name="favourites", description="Your saved scripts")
+
+async def cmd_favs(interaction: discord.Interaction):
+
+    favs = favourites.get(interaction.user.id, {})
+
+    if not favs:
+
+        return await interaction.response.send_message("No favourites yet.", ephemeral=True)
+
+    embed = discord.Embed(title=f"<:favourite:{FAV_EMOJI_ID}> Your favourites", color=COLOR_MAIN)
+
+    for slug, title in favs.items():
+
+        embed.add_field(name=title, value=f"https://scriptblox.com/script/{slug}", inline=False)
+
+    await interaction.response.send_message(embed=embed, ephemeral=True)
+
+# ────────────────────────────────────────────────
+
+# 4 HELPFUL COMMANDS
+
+# ────────────────────────────────────────────────
+
+@tree.command(name="recent", description="Latest uploaded scripts on ScriptBlox")
+async def cmd_recent(interaction: discord.Interaction):
+    await interaction.response.defer(thinking=True)
+    await update_stats(session, "command")
+    params = {"max": 15, "page": 1, "sortBy": "createdAt", "order": "desc", "mode": "free"}
+    data = await fetch_json("https://scriptblox.com/api/script/fetch", params)
+    if not data or "result" not in data or not (scripts := data["result"].get("scripts", [])):
+        return await interaction.followup.send(f"{LOADING_EMOJI} Could not load recent scripts.", ephemeral=False)
+    view = ScriptPager("Recent", scripts, len(scripts))
+    await view.redraw(interaction, first=True)
+
+@tree.command(name="universal", description="Universal scripts (any game)")
+async def cmd_universal(interaction: discord.Interaction):
+    await interaction.response.defer(thinking=True)
+    await update_stats(session, "command")
+    params = {"universal": "1", "max": 12, "mode": "free"}
+    data = await fetch_json("https://scriptblox.com/api/script/fetch", params)
+    if not data or "result" not in data or not (scripts := data["result"].get("scripts", [])):
+        return await interaction.followup.send(f"{LOADING_EMOJI} No universal scripts found.", ephemeral=False)
+    view = ScriptPager("Universal", scripts, len(scripts))
+    await view.redraw(interaction, first=True)
+
+@tree.command(name="verified", description="Only verified / trusted scripts")
+async def cmd_verified(interaction: discord.Interaction):
+    await interaction.response.defer(thinking=True)
+    await update_stats(session, "command")
+    params = {"verified": "1", "max": 12, "mode": "free"}
+    data = await fetch_json("https://scriptblox.com/api/script/fetch", params)
+    if not data or "result" not in data or not (scripts := data["result"].get("scripts", [])):
+        return await interaction.followup.send(f"{LOADING_EMOJI} No verified scripts right now.", ephemeral=False)
+    view = ScriptPager("Verified", scripts, len(scripts))
+    await view.redraw(interaction, first=True)
+
+# ────────────────────────────────────────────────
+
+if __name__ == "__main__":
+
+    try:
+
+        bot.run(TOKEN)
+
+    except Exception as e:
+
+        print(f"Bot crashed: {e}")
+
+    finally:
+
+        if session:
+
+            asyncio.run(session.close()) and make the veirfied and recent scripts and universal like the "script" command with a next and preview and remove the command pin 
